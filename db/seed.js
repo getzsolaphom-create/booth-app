@@ -19,6 +19,11 @@ const insertMenu = db.prepare(`
   VALUES (?, ?, ?)
 `);
 
+const openSession = db.prepare(`
+  INSERT INTO shop_sessions (shop_id)
+  VALUES (?)
+`);
+
 // ใส่ทุกอย่างในครั้งเดียว ถ้าผิดพลาดกลางคันจะไม่มีข้อมูลค้างครึ่ง ๆ กลาง ๆ
 const seedAll = db.transaction(() => {
   for (const shop of SHOPS) {
@@ -28,6 +33,9 @@ const seedAll = db.transaction(() => {
     for (const menu of shop.menus) {
       insertMenu.run(shopId, menu.name, menu.price);
     }
+
+    // เปิดรอบขายแรกให้ร้านนี้ (ทำครั้งเดียวต่อร้าน อยู่นอกลูปเมนู)
+    openSession.run(shopId);
   }
 });
 
@@ -35,6 +43,7 @@ seedAll();
 
 const shopTotal = db.prepare('SELECT COUNT(*) AS c FROM shops').get().c;
 const menuTotal = db.prepare('SELECT COUNT(*) AS c FROM menu_items').get().c;
-console.log(`ใส่ข้อมูลเรียบร้อย: ${shopTotal} ร้าน, ${menuTotal} เมนู`);
+const sessionTotal = db.prepare('SELECT COUNT(*) AS c FROM shop_sessions WHERE closed_at IS NULL').get().c;
+console.log(`ใส่ข้อมูลเรียบร้อย: ${shopTotal} ร้าน, ${menuTotal} เมนู, ${sessionTotal} รอบที่เปิดอยู่`);
 
 db.close();

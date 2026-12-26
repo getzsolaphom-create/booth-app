@@ -19,22 +19,25 @@ CREATE TABLE IF NOT EXISTS menu_items (
 CREATE TABLE IF NOT EXISTS orders (
   id             INTEGER PRIMARY KEY,
   shop_id        INTEGER NOT NULL REFERENCES shops(id),
-  queue_date     TEXT NOT NULL,                  -- วันที่ของร้าน เช่น 2026-12-25
+  session_id     INTEGER NOT NULL REFERENCES shop_sessions(id),
   queue_no       INTEGER,                        -- เป็น NULL จนกว่าจะจ่ายเงิน
   status         TEXT NOT NULL DEFAULT 'pending_payment',
-                                                 -- pending_payment, waiting, preparing, ready, picked_up
+                 -- pending_payment, waiting, preparing, ready, picked_up, cancelled
   payment_method TEXT,                           -- 'cash' หรือ 'transfer'
   total          INTEGER NOT NULL DEFAULT 0 CHECK (total >= 0),
   created_at     TEXT NOT NULL DEFAULT (datetime('now')),
-  UNIQUE (shop_id, queue_date, queue_no)         -- คิวไม่ซ้ำในร้านและวันเดียวกัน
+  UNIQUE (session_id, queue_no)                  -- คิวไม่ซ้ำในรอบเดียวกัน
 );
 
--- รายการในออเดอร์ (เก็บชื่อและราคาไว้ตอนสั่ง เพื่อให้ประวัติไม่เปลี่ยน)
-CREATE TABLE IF NOT EXISTS order_items (
+-- รอบขายของแต่ละร้าน (เปิดได้ครั้งละ 1 รอบต่อร้าน)
+CREATE TABLE IF NOT EXISTS shop_sessions (
   id           INTEGER PRIMARY KEY,
-  order_id     INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
-  menu_item_id INTEGER NOT NULL REFERENCES menu_items(id),
-  item_name    TEXT NOT NULL,
-  unit_price   INTEGER NOT NULL CHECK (unit_price >= 0),
-  quantity     INTEGER NOT NULL CHECK (quantity > 0)
+  shop_id      INTEGER NOT NULL REFERENCES shops(id),
+  opened_at    TEXT NOT NULL DEFAULT (datetime('now')),
+  closed_at    TEXT,                             -- NULL = รอบนี้ยังเปิดอยู่
+  total_orders INTEGER,
+  total_amount INTEGER CHECK (total_amount IS NULL OR total_amount >= 0)
 );
+
+CREATE UNIQUE INDEX IF NOT EXISTS one_open_session_per_shop
+  ON shop_sessions (shop_id) WHERE closed_at IS NULL;
