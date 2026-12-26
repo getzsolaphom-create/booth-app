@@ -50,7 +50,7 @@ const SHOPS = [
     ],
   },
   {
-    name: 'ร้านเฝີ',
+    name: 'ร้านเฝอ',
     accepts_cash: 0,
     accepts_transfer: 1,
     menus: [

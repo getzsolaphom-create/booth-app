@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const db = require('./database');
 const SHOPS = require('./sample-data');
 
@@ -10,8 +11,8 @@ if (count > 0) {
 }
 
 const insertShop = db.prepare(`
-  INSERT INTO shops (name, accepts_cash, accepts_transfer)
-  VALUES (?, ?, ?)
+  INSERT INTO shops (name, accepts_cash, accepts_transfer, staff_key)
+  VALUES (?, ?, ?, ?)
 `);
 
 const insertMenu = db.prepare(`
@@ -26,8 +27,13 @@ const openSession = db.prepare(`
 
 // ใส่ทุกอย่างในครั้งเดียว ถ้าผิดพลาดกลางคันจะไม่มีข้อมูลค้างครึ่ง ๆ กลาง ๆ
 const seedAll = db.transaction(() => {
+  const keys = [];
+
   for (const shop of SHOPS) {
-    const result = insertShop.run(shop.name, shop.accepts_cash, shop.accepts_transfer);
+    // รหัสสุ่มยาว 12 ตัวอักษร ใช้ในลิงก์ได้ทันที
+    const staffKey = crypto.randomBytes(9).toString('base64url');
+
+    const result = insertShop.run(shop.name, shop.accepts_cash, shop.accepts_transfer, staffKey);
     const shopId = result.lastInsertRowid;
 
     for (const menu of shop.menus) {
@@ -36,10 +42,19 @@ const seedAll = db.transaction(() => {
 
     // เปิดรอบขายแรกให้ร้านนี้ (ทำครั้งเดียวต่อร้าน อยู่นอกลูปเมนู)
     openSession.run(shopId);
+
+    keys.push({ id: shopId, name: shop.name, staffKey });
   }
+
+  return keys;
 });
 
-seedAll();
+const keys = seedAll();
+
+console.log('ลิงก์หน้าพนักงานของแต่ละร้าน (เก็บไว้ ห้ามส่งให้ลูกค้า):');
+for (const k of keys) {
+  console.log(`${k.id} ${k.name}: http://localhost:3000/staff/${k.staffKey}`);
+}
 
 const shopTotal = db.prepare('SELECT COUNT(*) AS c FROM shops').get().c;
 const menuTotal = db.prepare('SELECT COUNT(*) AS c FROM menu_items').get().c;
