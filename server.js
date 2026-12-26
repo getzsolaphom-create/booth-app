@@ -4,36 +4,217 @@ const db = require('./db/database');
 const app = express();
 const PORT = 3000;
 
+app.use(express.json());
+
+// ---------- คำสั่ง SQL ที่ใช้บ่อย ----------
+const getShops = db.prepare(`
+  SELECT id, name, accepts_cash, accepts_transfer
+  FROM shops
+  ORDER BY id
+`);
+
+const getShop = db.prepare(`
+  SELECT id, name, accepts_cash, accepts_transfer
+  FROM shops
+  WHERE id = ?
+`);
+
+const getMenu = db.prepare(`
+  SELECT id, name, price, is_available
+  FROM menu_items
+  WHERE shop_id = ?
+  ORDER BY id
+`);
+
+const getMenuItemForShop = db.prepare(`
+  SELECT id, name, price, is_available
+  FROM menu_items
+  WHERE id = ? AND shop_id = ?
+`);
+
+const getOpenSession = db.prepare(`
+  SELECT id
+  FROM shop_sessions
+  WHERE shop_id = ? AND closed_at IS NULL
+`);
+
+const insertOrder = db.prepare(`
+  INSERT INTO orders (shop_id, session_id, status, total)
+  VALUES (?, ?, 'pending_payment', ?)
+`);
+
+const insertOrderItem = db.prepare(`
+  INSERT INTO order_items (order_id, menu_item_id, item_name, unit_price, quantity)
+  VALUES (?, ?, ?, ?, ?)
+`);
+
+const getOrder = db.prepare(`
+  SELECT id, shop_id, session_id, queue_no, status, payment_method, total
+  FROM orders
+  WHERE id = ?
+`);
+
+const getOrderItems = db.prepare(`
+  SELECT item_name, unit_price, quantity
+  FROM order_items
+  WHERE order_id = ?
+`);
+
+const getNextQueueNo = db.prepare(`
+  SELECT COALESCE(MAX(queue_no), 0) + 1 AS next
+  FROM orders
+  WHERE session_id = ?
+`);
+
+const setPaid = db.prepare(`
+  UPDATE orders
+  SET status = 'waiting', payment_method = ?, queue_no = ?
+  WHERE id = ?
+`);
+
+// ---------- ตัวช่วยจัดการ error ----------
+class ApiError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function fail(status, message) {
+  throw new ApiError(status, message);
+}
+
+function sendError(res, err) {
+  if (err instanceof ApiError) {
+    return res.status(err.status).json({ error: err.message });
+  }
+  console.error(err);
+  return res.status(500).json({ error: 'เกิดข้อผิดพลาดในเซิร์ฟเวอร์' });
+}
+
+function getOrderDetail(orderId) {
+  const order = getOrder.get(orderId);
+  const items = getOrderItems.all(orderId);
+  return { ...order, items };
+}
+
+// ---------- ขั้น D: สร้างออเดอร์ ----------
+// ทำในทรานแซกชันเดียว ถ้าพลาดกลางคันจะไม่มีออเดอร์ค้างครึ่ง ๆ กลาง ๆ
+// ราคาทั้งหมดคำนวณจากฐานข้อมูลที่เซิร์ฟเวอร์ ไม่ใช้ราคาจากหน้าเว็บ
+const createOrder = db.transaction((shopId, items) => {
+  const shop = getShop.get(shopId);
+  if (!shop) fail(404, 'ไม่พบร้านนี้');
+
+  const session = getOpenSession.get(shopId);
+  if (!session) fail(409, 'ร้านนี้ปิดรับออเดอร์อยู่');
+
+  let total = 0;
+  const lines = items.map((line) => {
+    const menu = getMenuItemForShop.get(line.menu_item_id, shopId);
+    if (!menu) fail(400, `ไม่พบเมนู id ${line.menu_item_id} ในร้านนี้`);
+    if (menu.is_available !== 1) fail(400, `เมนู "${menu.name}" หมดแล้ว`);
+
+    total += menu.price * line.quantity;
+    return { menu, quantity: line.quantity };
+  });
+
+  const orderId = insertOrder.run(shopId, session.id, total).lastInsertRowid;
+
+  for (const { menu, quantity } of lines) {
+    insertOrderItem.run(orderId, menu.id, menu.name, menu.price, quantity);
+  }
+
+  return orderId;
+});
+
+// ---------- ขั้น D: ยืนยันการจ่ายเงินและออกคิว ----------
+// ตรวจสถานะในทรานแซกชันเดียวกับการออกคิว จึงกันการกดยืนยันซ้ำได้
+const confirmPayment = db.transaction((orderId, paymentMethod) => {
+  const order = getOrder.get(orderId);
+  if (!order) fail(404, 'ไม่พบออเดอร์นี้');
+
+  if (order.status !== 'pending_payment') {
+    fail(409, 'ออเดอร์นี้ยืนยันการจ่ายเงินไปแล้วหรือถูกยกเลิก');
+  }
+
+  const shop = getShop.get(order.shop_id);
+  if (paymentMethod === 'cash' && shop.accepts_cash !== 1) {
+    fail(400, 'ร้านนี้ไม่รับเงินสด');
+  }
+  if (paymentMethod === 'transfer' && shop.accepts_transfer !== 1) {
+    fail(400, 'ร้านนี้ไม่รับโอน');
+  }
+
+  const queueNo = getNextQueueNo.get(order.session_id).next;
+  setPaid.run(paymentMethod, queueNo, orderId);
+
+  return orderId;
+});
+
+// ---------- API ----------
+
 // รายชื่อร้านทั้งหมด
 app.get('/api/shops', (req, res) => {
-  const shops = db.prepare(`
-    SELECT id, name, accepts_cash, accepts_transfer
-    FROM shops
-    ORDER BY id
-  `).all();
-  res.json(shops);
+  res.json(getShops.all());
 });
 
 // เมนูของร้านหนึ่งร้าน
 app.get('/api/shops/:id/menu', (req, res) => {
-  const shopId = Number(req.params.id);
-  if (!Number.isInteger(shopId)) {
-    return res.status(400).json({ error: 'shop id ไม่ถูกต้อง' });
+  try {
+    const shopId = Number(req.params.id);
+    if (!Number.isInteger(shopId)) fail(400, 'shop id ไม่ถูกต้อง');
+
+    const shop = getShop.get(shopId);
+    if (!shop) fail(404, 'ไม่พบร้านนี้');
+
+    res.json({ shop: { id: shop.id, name: shop.name }, menu: getMenu.all(shopId) });
+  } catch (err) {
+    sendError(res, err);
   }
+});
 
-  const shop = db.prepare('SELECT id, name FROM shops WHERE id = ?').get(shopId);
-  if (!shop) {
-    return res.status(404).json({ error: 'ไม่พบร้านนี้' });
+// สร้างออเดอร์ใหม่ (ยังไม่มีคิว รอพนักงานยืนยันการจ่ายเงิน)
+app.post('/api/orders', (req, res) => {
+  try {
+    const { shop_id, items } = req.body ?? {};
+
+    const shopId = Number(shop_id);
+    if (!Number.isInteger(shopId)) fail(400, 'shop_id ไม่ถูกต้อง');
+
+    if (!Array.isArray(items) || items.length === 0) {
+      fail(400, 'ต้องมีรายการอาหารอย่างน้อย 1 รายการ');
+    }
+
+    for (const line of items) {
+      if (!Number.isInteger(line?.menu_item_id)) fail(400, 'menu_item_id ไม่ถูกต้อง');
+      if (!Number.isInteger(line?.quantity) || line.quantity < 1 || line.quantity > 50) {
+        fail(400, 'จำนวนต้องเป็นจำนวนเต็ม 1 ถึง 50');
+      }
+    }
+
+    const orderId = createOrder(shopId, items);
+    res.status(201).json(getOrderDetail(orderId));
+  } catch (err) {
+    sendError(res, err);
   }
+});
 
-  const menu = db.prepare(`
-    SELECT id, name, price, is_available
-    FROM menu_items
-    WHERE shop_id = ?
-    ORDER BY id
-  `).all(shopId);
+// พนักงานยืนยันการจ่ายเงิน แล้วออกเลขคิวให้อัตโนมัติ
+app.post('/api/orders/:id/confirm-payment', (req, res) => {
+  try {
+    const orderId = Number(req.params.id);
+    if (!Number.isInteger(orderId)) fail(400, 'order id ไม่ถูกต้อง');
 
-  res.json({ shop, menu });
+    const { payment_method } = req.body ?? {};
+    if (payment_method !== 'cash' && payment_method !== 'transfer') {
+      fail(400, 'payment_method ต้องเป็น cash หรือ transfer');
+    }
+
+    confirmPayment(orderId, payment_method);
+    res.json(getOrderDetail(orderId));
+  } catch (err) {
+    sendError(res, err);
+  }
 });
 
 app.listen(PORT, () => {

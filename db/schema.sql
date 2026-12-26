@@ -29,6 +29,16 @@ CREATE TABLE IF NOT EXISTS orders (
   UNIQUE (session_id, queue_no)                  -- คิวไม่ซ้ำในรอบเดียวกัน
 );
 
+-- รายการในออเดอร์ (เก็บชื่อและราคาไว้ตอนสั่ง เพื่อให้ประวัติไม่เปลี่ยน)
+CREATE TABLE IF NOT EXISTS order_items (
+  id           INTEGER PRIMARY KEY,
+  order_id     INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  menu_item_id INTEGER NOT NULL REFERENCES menu_items(id),
+  item_name    TEXT NOT NULL,
+  unit_price   INTEGER NOT NULL CHECK (unit_price >= 0),
+  quantity     INTEGER NOT NULL CHECK (quantity > 0)
+);
+
 -- รอบขายของแต่ละร้าน (เปิดได้ครั้งละ 1 รอบต่อร้าน)
 CREATE TABLE IF NOT EXISTS shop_sessions (
   id           INTEGER PRIMARY KEY,
